@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+*.sqlite*
+*.secret
+*.local.json
+*.local.jsonl
