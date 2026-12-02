@@ -2,6 +2,7 @@
 
 from .. import packet
 from ..format import ZERO, Problem, canonical, hash_of, match, parse, sign
+from ..languages import SOURCE_LANG
 from . import editorial, ledger_links, queue_checks
 
 
@@ -20,7 +21,8 @@ def inspect(db, journal):
     if sqlite and references:
         proofs = (ledger_links.record_events(db),) if history["valid"] else ()
         for checker in (revisions(db), transfers(db), projections(db), audited(db),
-                      queue_checks.reviews(db), queue_checks.offers(db), queue_checks.request_bindings(db)) + proofs:
+                      queue_checks.reviews(db), queue_checks.translations(db),
+                      queue_checks.offers(db), queue_checks.request_bindings(db)) + proofs:
             try:
                 for finding in checker:
                     if len(findings) == 70:
@@ -111,6 +113,22 @@ def transfers(db):
             yield issue("ack", code, "watermark", epoch=epoch)
 
 
+def _queue_state(item, seq):
+    """从队列最后一个条目还原某 (简报,语种) 键应有的投影状态。"""
+    kind = item["kind"]
+    lang = item.get("lang", SOURCE_LANG)
+    if kind == "show":
+        return (item["revision"], item["revision"], 1, None, 0, item["until"], seq)
+    if kind == "hide":
+        return (item["revision"], item["revision"], 0, None, 0, None, seq)
+    if kind == "translation":
+        return (item["revision"], item["fact"], 1, None, int(item["alternative"]),
+                item["until"], seq)
+    if kind == "notice":
+        return (item["revision"], item["fact"], 0, item["status"], 0, None, seq)
+    return (item["revision"], item["fact"], 0, None, 0, None, seq)  # hide-lang
+
+
 def projections(db):
     for node in db.execute("SELECT * FROM desks ORDER BY code"):
         code = node["code"]
@@ -121,9 +139,15 @@ def projections(db):
         expected = {}
         for row in db.execute("SELECT * FROM queue WHERE desk=? AND epoch=? ORDER BY seq", (code, node["epoch"])):
             item = parse(row["event"])["item"]
-            expected[item["story"]] = (item["revision"], int(item["kind"] == "show"), row["seq"], item.get("until"))
-        present = {row["story"]: (row["revision"], row["visible"], row["event"], row["until"])
-                   for row in db.execute("SELECT * FROM projection WHERE desk=?", (code,))}
+            if item is None:
+                continue
+            key = (item["story"], item.get("lang", SOURCE_LANG))
+            expected[key] = _queue_state(item, row["seq"])
+        present = {
+            (row["story"], row["lang"]): (row["revision"], row["fact_revision"], row["visible"],
+                                          row["status"], row["alternative"], row["until"], row["event"])
+            for row in db.execute("SELECT * FROM projection WHERE desk=?", (code,))
+        }
         if expected != present:
             yield issue("desk", code, "projection")
 
@@ -137,3 +161,24 @@ def audited(db):
         current = (row["reviewer"], row["approved"], row["state"])
         if reviews.get((row["story"], row["revision"])) != current:
             yield issue("revision", row["story"], "review_audit", revision=row["revision"])
+    translation_reviews = {}
+    for row in db.execute("SELECT * FROM logs WHERE kind='translation_reviewed'"):
+        item = parse(row["detail"])
+        translation_reviews[(row["subject"], item["lang"], item["revision"])] = (
+            row["actor"], row["at"], item["state"])
+    for row in db.execute("SELECT * FROM translations"):
+        if row["state"] == "pending":
+            if any(row[k] is not None for k in ("reviewer", "approved", "reason")):
+                yield issue("translation", row["story"], "review_state",
+                            lang=row["lang"], revision=row["revision"])
+            continue
+        current = (row["reviewer"], row["approved"], row["state"])
+        if translation_reviews.get((row["story"], row["lang"], row["revision"])) != current:
+            yield issue("translation", row["story"], "review_audit",
+                        lang=row["lang"], revision=row["revision"])
+        if row["reviewer"] is None or row["approved"] is None or row["approved"] < row["created"]:
+            yield issue("translation", row["story"], "review_window",
+                        lang=row["lang"], revision=row["revision"])
+        if (row["reason"] is None) != (row["state"] == "approved"):
+            yield issue("translation", row["story"], "review_reason",
+                        lang=row["lang"], revision=row["revision"])

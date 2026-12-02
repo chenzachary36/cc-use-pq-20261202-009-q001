@@ -20,6 +20,7 @@ def cli():
     parser = argparse.ArgumentParser(description="现场简报安全中继")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("demo")
+    commands.add_parser("demo-multi")
     setup = commands.add_parser("init")
     setup.add_argument("purpose", choices=("hub", "edge"))
     setup.add_argument("database", type=Path)
@@ -94,10 +95,12 @@ def edge_options(commands):
     queue = actions.add_parser("list")
     queue.add_argument("--session")
     queue.add_argument("--after")
+    queue.add_argument("--lang")
     queue.add_argument("--limit", type=int, default=25)
     read = actions.add_parser("read")
     read.add_argument("story")
     read.add_argument("output", type=Path)
+    read.add_argument("--lang")
 
 
 def handle_hub(args):
@@ -153,7 +156,8 @@ def handle_edge(args):
     if args.action == "inspect":
         return edge.check()
     if args.action == "list":
-        preferred = {key: getattr(args, key) for key in ("session", "after", "limit") if getattr(args, key) is not None}
+        preferred = {key: getattr(args, key) for key in ("session", "after", "lang", "limit")
+                     if getattr(args, key) is not None}
         return edge.list(preferred)
     files.reserve(args.output)
     if args.action == "request":
@@ -161,7 +165,10 @@ def handle_edge(args):
     elif args.action == "recover-ack":
         result = edge.resume_ack(args.input)
     elif args.action == "read":
-        result = edge.read({"story": args.story})
+        selection = {"story": args.story}
+        if args.lang:
+            selection["lang"] = args.lang
+        result = edge.read(selection)
     else:
         result = edge.apply(files.load(args.input))
     return {"output": str(files.save(args.output, result))}
@@ -171,6 +178,9 @@ def run(args):
     if args.command == "demo":
         from .demo import demo
         return demo()
+    if args.command == "demo-multi":
+        from .demo import demo_multilingual
+        return demo_multilingual()
     if args.command == "init":
         store = Store(args.database, HUB if args.purpose == "hub" else EDGE)
         store.initialise()

@@ -1,7 +1,13 @@
-"""核对记者站本机已落盘位置、可读租期和撤回。"""
+"""核对记者站本机已落盘位置、可读租期和多语种架面。
+
+架面以 ``(简报, 语种)`` 为键：正文行保存标题与正文，提示行（notice）只保存
+失效/待译状态，不含受限稿件的标题或详情。投影折算带事实单调守卫——
+迟到的低事实版本正文不能覆盖已经同步到的更高事实状态。
+"""
 
 from .. import packet
 from ..format import ZERO, canonical, fail, fields, hash_of, hidden, ident, number, page, parse
+from ..languages import SOURCE_LANG, language
 
 
 def endpoint(db):
@@ -64,16 +70,89 @@ def point(db, value):
     return record["digest"] if record else None
 
 
-def project(db, item, seq):
+def key_of(item):
+    if item["kind"] in ("show", "hide"):
+        return item["story"], SOURCE_LANG
+    return item["story"], item["lang"]
+
+
+def _stale_guard(current, incoming):
+    """已有同语种更新的事实状态时，迟到的旧版本不得重新上架。"""
+    if current is None:
+        return False
+    if current["fact"] > incoming["fact"]:
+        return True
+    if (current["fact"] == incoming["fact"] and current["state"] == "content"
+            and current["revision"] > incoming["revision"]):
+        return True
+    return False
+
+
+def _row_from_item(item, seq):
+    if item["kind"] == "notice":
+        return {"story": item["story"], "lang": item["lang"], "session": item["session"],
+                "revision": item["revision"], "fact": item["fact"], "event": seq,
+                "title": None, "body": None, "released": None, "until": None,
+                "state": "notice", "status": item["status"], "alternative": 0}
+    if item["kind"] == "show":
+        return {"story": item["story"], "lang": SOURCE_LANG, "session": item["session"],
+                "revision": item["revision"], "fact": item["revision"], "event": seq,
+                "title": item["title"], "body": item["body"], "released": item["released"],
+                "until": item["until"], "state": "content", "status": None, "alternative": 0}
+    return {"story": item["story"], "lang": item["lang"], "session": item["session"],
+            "revision": item["revision"], "fact": item["fact"], "event": seq,
+            "title": item["title"], "body": item["body"], "released": item["released"],
+            "until": item["until"], "state": "content", "status": None,
+            "alternative": int(item["alternative"])}
+
+
+def transition(current, item, seq):
+    """把一个队列条目折算为架面动作：``delete`` / ``upsert`` / ``skip``。"""
+    if item is None:
+        return "skip", None
     if item["kind"] == "hide":
-        db.execute("DELETE FROM shelf WHERE story=?", (item["story"],))
-        return
+        return "delete", (item["story"], SOURCE_LANG)
+    if item["kind"] == "hide-lang":
+        return "delete", (item["story"], item["lang"])
+    row = _row_from_item(item, seq)
+    if _stale_guard(current, row):
+        return "skip", None
+    return "upsert", row
+
+
+def _upsert(db, row):
     db.execute(
-        """INSERT INTO shelf VALUES(?,?,?,?,?,?,?,?)
-           ON CONFLICT(story) DO UPDATE SET session=excluded.session,revision=excluded.revision,event=excluded.event,
-           title=excluded.title,body=excluded.body,released=excluded.released,until=excluded.until""",
-        (item["story"], item["session"], item["revision"], seq, item["title"], item["body"], item["released"], item["until"]),
+        """INSERT INTO shelf(story,lang,session,revision,fact,event,title,body,released,until,
+                             state,status,alternative)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(story,lang) DO UPDATE SET session=excluded.session,revision=excluded.revision,
+             fact=excluded.fact,event=excluded.event,title=excluded.title,body=excluded.body,
+             released=excluded.released,until=excluded.until,state=excluded.state,
+             status=excluded.status,alternative=excluded.alternative""",
+        (row["story"], row["lang"], row["session"], row["revision"], row["fact"], row["event"],
+         row["title"], row["body"], row["released"], row["until"], row["state"], row["status"],
+         row["alternative"]),
     )
+
+
+def project(db, item, seq):
+    key = key_of(item)
+    current = db.execute("SELECT * FROM shelf WHERE story=? AND lang=?", key).fetchone()
+    action, value = transition(dict(current) if current is not None else None, item, seq)
+    if action == "delete":
+        db.execute("DELETE FROM shelf WHERE story=? AND lang=?", value)
+    elif action == "upsert":
+        _upsert(db, value)
+
+
+def fold_expected(expected, item, seq):
+    """核验时在内存中重演 project 的折算，expected 为 ``{(story,lang): row}``。"""
+    key = key_of(item)
+    action, value = transition(expected.get(key), item, seq)
+    if action == "delete":
+        expected.pop(key, None)
+    elif action == "upsert":
+        expected[key] = value
 
 
 def status(db, at):
@@ -93,28 +172,78 @@ def check_config(db, config):
         fail("destination", "已存记者台与当前配置的代次不同")
 
 
+def _list_item(row):
+    item = {"story": row["story"], "language": row["lang"], "state": row["state"],
+            "revision": row["revision"], "fact_revision": row["fact"], "session": row["session"]}
+    if row["state"] == "content":
+        item.update({"title": row["title"], "released": row["released"],
+                     "alternative": bool(row["alternative"])})
+    else:
+        item["status"] = row["status"]
+    return item
+
+
 def listing(db, at, config, raw):
     check_config(db, config)
-    fields(raw, optional=("session", "after", "limit"))
+    fields(raw, optional=("session", "after", "limit", "lang"))
     state = status(db, at)
     if not state["readable"]:
         fail("read_paused", "请获取最新已完整同步的投递批次")
     cursor, size = page(raw)
-    conditions, args = ["story>?", "released<=?", "until>?"], [cursor, at, at]
+    conditions, args = ["story>?"], [cursor]
     if "session" in raw:
         conditions.append("session=?")
         args.append(ident(raw["session"]))
-    rows = db.execute(f"SELECT * FROM shelf WHERE {' AND '.join(conditions)} ORDER BY story LIMIT ?", (*args, size + 1)).fetchall()
-    return {"items": [{k: r[k] for k in ("story", "session", "title", "revision", "released")} for r in rows[:size]],
+    if "lang" in raw:
+        conditions.append("lang=?")
+        args.append(language(raw["lang"], "语种"))
+    # 正文须在可读窗口内；失效/待译提示作为状态始终列出，且不含标题详情。
+    conditions.append("(state='notice' OR (state='content' AND released<=? AND until>?))")
+    args.extend([at, at])
+    rows = db.execute(
+        f"SELECT * FROM shelf WHERE {' AND '.join(conditions)} ORDER BY story,lang LIMIT ?",
+        (*args, size + 1),
+    ).fetchall()
+    return {"items": [_list_item(row) for row in rows[:size]],
             "next": rows[size - 1]["story"] if len(rows) > size else None}
+
+
+def _content_view(row):
+    return {"story": row["story"], "session": row["session"], "language": row["lang"],
+            "revision": row["revision"], "fact_revision": row["fact"], "title": row["title"],
+            "body": row["body"], "released": row["released"], "until": row["until"],
+            "alternative": bool(row["alternative"]), "event": row["event"]}
+
+
+def _notice_view(row):
+    return {"story": row["story"], "available": False, "state": "notice",
+            "language": row["lang"], "notice": row["status"],
+            "status": "translation_expired" if row["status"] == "expired" else "translation_pending",
+            "revision": row["revision"], "fact_revision": row["fact"]}
 
 
 def view(db, at, config, raw):
     check_config(db, config)
-    fields(raw, ("story",))
+    fields(raw, ("story",), ("lang",))
     if not status(db, at)["readable"]:
         fail("read_paused", "请获取最新已完整同步的投递批次")
-    row = db.execute("SELECT * FROM shelf WHERE story=? AND released<=? AND until>?", (ident(raw["story"]), at, at)).fetchone()
-    if row is None:
-        hidden()
-    return dict(row)
+    code = ident(raw["story"])
+    if "lang" in raw:
+        lang = language(raw["lang"], "语种")
+        row = db.execute("SELECT * FROM shelf WHERE story=? AND lang=?", (code, lang)).fetchone()
+        if row is None:
+            hidden()
+        if row["state"] == "content" and not (row["released"] <= at < row["until"]):
+            hidden()
+        return _content_view(row) if row["state"] == "content" else _notice_view(row)
+    rows = db.execute("SELECT * FROM shelf WHERE story=?", (code,)).fetchall()
+    contents = [row for row in rows
+                if row["state"] == "content" and row["released"] <= at < row["until"]]
+    if contents:
+        # 主用语种（alternative=0）优先；同为备选时取最近同步选中的一条。
+        contents.sort(key=lambda row: (row["alternative"], -row["event"], row["lang"]))
+        return _content_view(contents[0])
+    notices = [row for row in rows if row["state"] == "notice"]
+    if notices:
+        return _notice_view(sorted(notices, key=lambda row: row["event"])[-1])
+    hidden()

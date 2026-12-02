@@ -4,7 +4,7 @@ import time
 
 from ..format import Problem, canonical, fail, hash_of, number, parse
 from ..storage import unit
-from . import agenda, audit, delivery, distribution, editorial, evidence, planning, registry, workboard
+from . import agenda, audit, delivery, distribution, editorial, evidence, planning, registry, translations, workboard
 
 MUTATIONS = {
     "create-session": agenda.create,
@@ -14,12 +14,17 @@ MUTATIONS = {
     "draft": editorial.draft,
     "review": editorial.review,
     "retract": editorial.retract,
+    "translation-draft": translations.draft,
+    "translation-review": translations.review,
 }
 LOOKUPS = {
     "list-sessions": agenda.list_sessions,
     "list-subscriptions": agenda.list_subscriptions,
     "list-stories": editorial.listing,
     "view-story": editorial.view,
+    "translation-work": translations.work,
+    "translation-history": translations.history,
+    "view-translation": translations.view_one,
     "channel-state": delivery.status,
     "activity": audit.listing,
     "desk-delivery": evidence.progress,
@@ -32,7 +37,8 @@ LOOKUPS = {
 }
 COMMANDS = MUTATIONS | LOOKUPS
 REGISTRY = {"add-actor": registry.add_actor, "set-actor": registry.set_actor,
-            "add-desk": registry.add_desk, "rotate-desk": registry.rotate,
+            "add-desk": registry.add_desk, "set-desk-langs": registry.set_desk_langs,
+            "rotate-desk": registry.rotate,
             "suspend-desk": registry.suspend_desk, "restore-desk": registry.restore_desk}
 
 

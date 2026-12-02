@@ -8,11 +8,12 @@
 
 ```sh
 python3 -m pressmesh demo
+python3 -m pressmesh demo-multi
 python3 -m unittest discover -s tests -v
 python3 -m compileall -q pressmesh tests
 ```
 
-演示创建临时的中心和两个记者站账本，依次办理禁发稿、解禁、更正收窄、迟到领取、确认与撤回，再核对中心及两个分站的账本。所有内容均为合成数据。
+演示创建临时的中心和两个记者站账本，依次办理禁发稿、解禁、更正收窄、迟到领取、确认与撤回，再核对中心及两个分站的账本。`demo-multi` 在同一组事实更正上演示三个分站的处境：事前允许备选语种且备选译稿获准（看到备选正文）、未允许备选（只收到失效/待译提示）、以及收到绑定旧事实的不同步译稿（复核可独立驳回或批准，但旧事实译文不能挤掉已发布的正确事实）。所有内容均为合成数据。
 
 ## 工作流程
 
@@ -22,6 +23,17 @@ python3 -m compileall -q pressmesh tests
 - 分站可通过私有 Unix socket 同步。中心运行 `hub serve`，分站以 `edge sync` 连接同一 socket。分站会先补交已落盘的确认，再领取新批次。分站也可以把领取、投递和确认文件依次交给对方，由 `courier-request`、`courier-dispatch`、`courier-accept`、`courier-confirm` 分别办理。每个交接号对应一个已签领取件。重复运行可找回同一交接状态，重新授权时使用新的交接号。各子命令可用 `--help` 查看参数。
 - 分站用 `edge list` 查阅在手简报，用 `edge read` 将选定正文写入指定新文件。只有本机已追到同一签章批次的中心水位，读期才开放。读期最长 300 秒，每条简报还受自身订阅截止约束。部分接收、许可到期或本机时钟偏差过大会暂停查阅。使用 `edge diagnose` 查看暂停原因、下一个有效期和本机仍待报告的回执。
 - 中心可按简报和分站查询已确认的具体事件。签收区分实际应用、重叠略过以及只收到承诺。独立导出的确认清单由中心签章，后续水位推进不改变原清单的核查范围。中心和分站各自有 `inspect`，中心另可生成签章 SQLite 检查点供检查。
+
+## 多语种发布
+
+每条现场简报有一条**事实主线**（现有 `draft`/`review` 办理的原文修订，语种固定记为 `zh`）和若干**译稿线**。集合地点、报到时间等事实更正只在事实主线上办理一次；每份译稿送审时绑定一次已批准的事实版本 `fact`，复核席在 `translation-review` 的返回与 `translation-work`、`translation-history`、`view-translation` 中都能看到 `fact_revision`、当前生效事实 `live_fact` 和 `in_sync`，并可独立批准或驳回与当前事实不同步的译稿。批准绑定旧事实的迟到译稿只进入译稿历史，投影层只上架与当前生效事实一致的译稿，不会挤掉已发布的正确事实；只改译法而不更正事实时，新译稿仍绑定同一事实版本，其他语种继续使用该事实。
+
+- 登记分站时可用 `add-desk` 的 `lang`（主用语种，缺省 `zh`）与 `alt_langs`（事前允许的备选语种代码列表，如 `["en"]`）登记语种策略；值班席随后用 `set-desk-langs` 变更，变更后中心立即重新投影。语种代码为 2 至 8 位小写字母，可带 `-地区` 段。
+- 编辑席仍用 `sign` + `hub operate` 的同一签名路径办理 `translation-draft`（正文对象含 `story`、`lang`、`fact`、`title`、`body`、`audiences`、`embargo`，同语种续稿带 `base`）与 `translation-review`（`story`、`lang`、`revision`、`accept`，驳回带 `reason`）。新操作自动出现在 `pressmesh sign` 的操作选择中，办理号与正文绑定、可同号重试。
+- 中心按分站策略投影 `(简报, 语种)` 有序事件：主用语种有与当前生效事实一致、到刊发时刻且对本站接收组获准的译稿时发 `translation` 正文帧；否则发 `notice` 状态帧（`expired` 表示旧译文随事实更正失效，`pending` 表示译稿尚未齐备），提示只含语种、事实版本与状态，不含标题或正文。仅当分站 `alt_langs` 事前列出某语种、且该语种存在同事实并对本站受众获准的译稿（原文 `zh` 也算一个语种）时，才投影第一可用的备选正文，并在帧上标记 `alternative` 与 `alt_of`；否则该站只得到失效/待译提示。
+- 事实更正的刊发时刻之前，旧事实（含其译稿）照常可读；时刻到达后新事实立即生效，旧语种键先收到失效提示，新译稿或备选随后在后续批次上架。分站分批接收时，`edge list` 同时列出正文行与提示行（提示行没有标题字段），`edge read <story>` 默认按“主用语种正文优先、备选其次、最近同步优先”返回当前可读书面结果；`edge read <story> --lang fr` 可指定语种，读到提示时返回 `available:false` 与 `translation_expired`/`translation_pending` 状态。
+- 迟到的旧译文包不能重新上架：中心新截面会把已被投影取代的历史正文降为链路承诺（帧 `item` 为 `null`），边缘按连续链、批次序号与读期拒绝旧批次，架面折算还有事实单调守卫，低事实版本正文不能覆盖已同步的更高事实状态。
+- `desk-delivery` 的每条事件现在带 `language`、`fact_revision`、`kind`（`show`/`translation`/`notice`/`hide`/`hide-lang`）、`status`、`alternative` 以及实际应用/掩码签收，可区分某站实际收了哪一语种的哪个事实版本、是否只有失效提示；原有单语简报流程与全部实收证据核对方式不变。`tests/test_multilingual.py` 用回归测试核对同一组事实更正下可用备选、禁止备选、不同步译文，以及未来刊发、译法-only 更新和迟到旧包。
 
 ## 数据边界
 

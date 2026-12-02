@@ -14,7 +14,8 @@ HUB_SCHEMA = """
 CREATE TABLE people(code TEXT PRIMARY KEY, role TEXT NOT NULL, secret BLOB NOT NULL UNIQUE, active INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE desks(
  code TEXT PRIMARY KEY, label TEXT NOT NULL, audience TEXT NOT NULL, material BLOB NOT NULL UNIQUE,
- epoch INTEGER NOT NULL DEFAULT 1, active INTEGER NOT NULL DEFAULT 1, enrolled INTEGER NOT NULL
+ epoch INTEGER NOT NULL DEFAULT 1, active INTEGER NOT NULL DEFAULT 1, enrolled INTEGER NOT NULL,
+ lang TEXT NOT NULL DEFAULT 'zh', alt_langs BLOB NOT NULL DEFAULT '[]'
 );
 CREATE TABLE secrets(
  desk TEXT NOT NULL REFERENCES desks(code), epoch INTEGER NOT NULL, material BLOB NOT NULL UNIQUE,
@@ -38,9 +39,18 @@ CREATE TABLE revisions(
  state TEXT NOT NULL, reviewer TEXT REFERENCES people(code), approved INTEGER, reason TEXT,
  PRIMARY KEY(story,revision)
 );
+CREATE TABLE translations(
+ story TEXT NOT NULL REFERENCES stories(code), lang TEXT NOT NULL, revision INTEGER NOT NULL,
+ fact_revision INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, audiences BLOB NOT NULL,
+ embargo INTEGER NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL,
+ reviewer TEXT REFERENCES people(code), approved INTEGER, reason TEXT,
+ PRIMARY KEY(story,lang,revision)
+);
 CREATE TABLE projection(
- desk TEXT NOT NULL REFERENCES desks(code), story TEXT NOT NULL REFERENCES stories(code),
- revision INTEGER NOT NULL, visible INTEGER NOT NULL, event INTEGER NOT NULL, until INTEGER, PRIMARY KEY(desk,story)
+ desk TEXT NOT NULL REFERENCES desks(code), story TEXT NOT NULL REFERENCES stories(code), lang TEXT NOT NULL,
+ revision INTEGER NOT NULL, fact_revision INTEGER NOT NULL, visible INTEGER NOT NULL,
+ status TEXT, alternative INTEGER NOT NULL DEFAULT 0, event INTEGER NOT NULL, until INTEGER,
+ PRIMARY KEY(desk,story,lang)
 );
 CREATE TABLE channels(
  desk TEXT NOT NULL REFERENCES desks(code), epoch INTEGER NOT NULL, tip INTEGER NOT NULL DEFAULT 0, head TEXT NOT NULL,
@@ -84,8 +94,11 @@ CREATE TABLE endpoint(code TEXT PRIMARY KEY, epoch INTEGER NOT NULL, high INTEGE
  last_packet TEXT NOT NULL, serial INTEGER NOT NULL, refreshed INTEGER NOT NULL, read_until INTEGER NOT NULL);
 CREATE TABLE seen(seq INTEGER PRIMARY KEY, digest TEXT NOT NULL, item BLOB NOT NULL);
 CREATE TABLE shelf(
- story TEXT PRIMARY KEY, session TEXT NOT NULL, revision INTEGER NOT NULL, event INTEGER NOT NULL,
- title TEXT NOT NULL, body TEXT NOT NULL, released INTEGER NOT NULL, until INTEGER NOT NULL
+ story TEXT NOT NULL, lang TEXT NOT NULL, session TEXT NOT NULL,
+ revision INTEGER NOT NULL, fact INTEGER NOT NULL, event INTEGER NOT NULL,
+ title TEXT, body TEXT, released INTEGER, until INTEGER,
+ state TEXT NOT NULL, status TEXT, alternative INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(story,lang)
 );
 CREATE INDEX shelf_session ON shelf(session,story);
 CREATE TABLE packet_receipts(

@@ -60,10 +60,7 @@ def inspect(db, config):
                 issues.append({"seq": row["seq"], "reason": "chain"})
             value = frame["item"]
             if value is not None:
-                if value["kind"] == "hide":
-                    expected.pop(value["story"], None)
-                else:
-                    expected[value["story"]] = {k: v for k, v in value.items() if k != "kind"} | {"event": row["seq"]}
+                shelf.fold_expected(expected, value, row["seq"])
         except (Problem, TypeError, KeyError):
             issues.append({"seq": row["seq"], "reason": "payload"})
         parent, last = row["digest"], row["seq"]
@@ -74,8 +71,9 @@ def inspect(db, config):
             issues.append({"reason": "lease"})
     elif last or from_delivery:
         issues.append({"reason": "head"})
-    current = {row["story"]: dict(row) for row in db.execute("SELECT * FROM shelf")}
+    current = {(row["story"], row["lang"]): dict(row)
+              for row in db.execute("SELECT * FROM shelf")}
     if current != expected:
         issues.append({"reason": "projection"})
     return {"ok": structural and not issues, "sqlite": structural, "through": last, "issues": issues[:80],
-            "stories": len(current)}
+            "stories": len({key[0] for key in current})}

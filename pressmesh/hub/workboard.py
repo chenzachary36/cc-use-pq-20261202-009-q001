@@ -40,7 +40,7 @@ def stations(db, actor, at, raw, audit):
         filters.append("d.audience=?")
         args.append(choose(raw["audience"], AUDIENCES, "用户组"))
     rows = db.execute(
-        f"""SELECT d.code,d.label,d.audience,d.active,d.epoch,c.tip,c.ack,c.serial
+        f"""SELECT d.code,d.label,d.audience,d.active,d.lang,d.alt_langs,d.epoch,c.tip,c.ack,c.serial
             FROM desks d JOIN channels c ON d.code=c.desk AND d.epoch=c.epoch
             WHERE {' AND '.join(filters)} ORDER BY d.code LIMIT ?""", (*args, size + 1),
     ).fetchall()
@@ -50,6 +50,7 @@ def stations(db, actor, at, raw, audit):
         last = db.execute("SELECT max(created) FROM offers WHERE desk=? AND epoch=?", (code, ep)).fetchone()[0]
         accepted = db.execute("SELECT max(accepted) FROM acknowledgements WHERE desk=? AND epoch=?", (code, ep)).fetchone()[0]
         selected.append(dict(row) | {"active": bool(row["active"]), "behind": row["tip"] - row["ack"],
+                                      "alt_langs": parse(row["alt_langs"]),
                                       "last_poll": last, "last_new_ack": accepted})
     return {"items": selected, "next": rows[size - 1]["code"] if len(rows) > size else None}
 

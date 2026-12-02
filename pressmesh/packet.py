@@ -3,10 +3,14 @@
 import secrets
 
 from .format import ZERO, choose, digest, fail, fields, hash_of, ident, match, number, sign, text, MAX_SEQ
+from .languages import language
 
 MAX_BATCH = 18
 LEASE = 300
 SKEW = 30
+
+CONTENT_KINDS = {"show", "translation"}
+FRAME_KINDS = CONTENT_KINDS | {"hide", "notice", "hide-lang"}
 
 
 def envelope(key, purpose, value):
@@ -56,17 +60,52 @@ def item(value):
         return
     if not isinstance(value, dict):
         fail("fields", "投递内容须为对象")
-    kind = choose(value.get("kind"), {"show", "hide"}, "变更类型")
+    kind = choose(value.get("kind"), FRAME_KINDS, "变更类型")
     base_fields = ("kind", "story", "revision")
-    fields(value, base_fields + ("session", "title", "body", "released", "until") if kind == "show" else base_fields)
+    if kind == "show":
+        fields(value, base_fields + ("session", "title", "body", "released", "until"))
+    elif kind == "hide":
+        fields(value, base_fields)
+    elif kind == "translation":
+        fields(value, base_fields + ("lang", "fact", "session", "title", "body",
+                                     "released", "until", "alternative"), ("alt_of",))
+    elif kind == "notice":
+        fields(value, base_fields + ("lang", "fact", "session", "status"))
+    else:  # hide-lang
+        fields(value, base_fields + ("lang", "fact"))
     ident(value["story"])
-    number(value["revision"], "版本", 1, MAX_SEQ)
+    number(value["revision"], "版本", 0 if kind in {"notice", "hide-lang"} else 1, MAX_SEQ)
     if kind == "show":
         ident(value["session"])
         text(value["title"], "标题", 120)
         text(value["body"], "正文", 3200)
         released = number(value["released"], "发布时间")
         number(value["until"], "授予截止", released + 1)
+    elif kind == "translation":
+        language(value["lang"], "译稿语种")
+        number(value["fact"], "对应事实版本", 1, MAX_SEQ)
+        ident(value["session"])
+        text(value["title"], "译题", 120)
+        text(value["body"], "译文正文", 3200)
+        released = number(value["released"], "发布时间")
+        number(value["until"], "授予截止", released + 1)
+        if type(value["alternative"]) is not bool:
+            fail("boolean", "备选标记需要布尔值")
+        if value["alternative"]:
+            alt_of = value.get("alt_of")
+            if not isinstance(alt_of, str) or alt_of == value["lang"]:
+                fail("fields", "备选正文须指明主用语种")
+            language(alt_of, "主用语种")
+        elif "alt_of" in value:
+            fail("fields", "非备选正文不得携带主用语种标记")
+    elif kind == "notice":
+        language(value["lang"], "失效语种")
+        number(value["fact"], "当前事实版本", 1, MAX_SEQ)
+        ident(value["session"])
+        choose(value["status"], {"expired", "pending"}, "提示状态")
+    elif kind == "hide-lang":
+        language(value["lang"], "语种")
+        number(value["fact"], "事实版本", 1, MAX_SEQ)
 
 
 def frame(raw):
@@ -102,7 +141,7 @@ def batch(key, raw, at):
         proof = frame(entry)
         if entry["link"]["sequence"] != offset or entry["link"]["previous"] != parent:
             fail("batch_chain", "批内链路不连续")
-        if entry["item"] is not None and entry["item"]["kind"] == "show" and (
+        if entry["item"] is not None and entry["item"]["kind"] in CONTENT_KINDS and (
             entry["item"]["released"] > value["at"] or entry["item"]["until"] <= value["at"]
         ):
             fail("batch_window", "该正文在签收文件产生时没有有效刊发权")

@@ -5,7 +5,9 @@ import secrets
 
 from ..format import (
     AUDIENCES, ZERO, choose, decode_key, digest, fail, fields, ident, match, number, sign, text, hidden,
+    canonical, parse,
 )
+from ..languages import SOURCE_LANG, language, language_list
 
 ROLES = {"editor", "reviewer", "auditor"}
 WINDOW = 180
@@ -61,18 +63,44 @@ def set_actor(db, at, raw, audit):
 
 
 def add_desk(db, at, raw, audit):
-    fields(raw, ("desk", "label", "audience", "material"))
+    fields(raw, ("desk", "label", "audience", "material"), ("lang", "alt_langs"))
     code = ident(raw["desk"])
     label = text(raw["label"], "记者站名称")
     audience = choose(raw["audience"], AUDIENCES, "接收组")
     material = decode_key(raw["material"])
+    lang = language(raw["lang"], "主用语种") if "lang" in raw else SOURCE_LANG
+    alt_langs = language_list(raw["alt_langs"], "备选语种") if "alt_langs" in raw else []
+    if lang in alt_langs:
+        fail("languages", "主用语种不能同时列为备选语种")
     if desk(db, code) or db.execute("SELECT 1 FROM secrets WHERE material=?", (material,)).fetchone():
         fail("enrolled", "记者站或材料已登记")
-    db.execute("INSERT INTO desks(code,label,audience,material,enrolled) VALUES(?,?,?,?,?)",
-               (code, label, audience, material, at))
+    db.execute(
+        "INSERT INTO desks(code,label,audience,material,enrolled,lang,alt_langs) VALUES(?,?,?,?,?,?,?)",
+        (code, label, audience, material, at, lang, canonical(alt_langs)),
+    )
     open_epoch(db, at, code, 1, material)
-    audit.append(db, at, "registry", "desk_enrolled", code, {"audience": audience, "epoch": 1})
-    return {"desk": code, "epoch": 1, "audience": audience}
+    audit.append(db, at, "registry", "desk_enrolled", code,
+                 {"audience": audience, "epoch": 1, "lang": lang, "alt_langs": alt_langs})
+    return {"desk": code, "epoch": 1, "audience": audience, "lang": lang, "alt_langs": alt_langs}
+
+
+def set_desk_langs(db, at, raw, audit):
+    """值班席事前登记分站的主用语种与允许使用的备选语种。"""
+    fields(raw, ("desk",), ("lang", "alt_langs"))
+    code = ident(raw["desk"])
+    row = desk(db, code)
+    if row is None:
+        hidden()
+    lang = language(raw["lang"], "主用语种") if "lang" in raw else row["lang"]
+    alt_langs = language_list(raw["alt_langs"], "备选语种") if "alt_langs" in raw else parse(row["alt_langs"])
+    if lang in alt_langs:
+        fail("languages", "主用语种不能同时列为备选语种")
+    if row["lang"] == lang and parse(row["alt_langs"]) == alt_langs:
+        return {"desk": code, "lang": lang, "alt_langs": alt_langs, "changed": False}
+    db.execute("UPDATE desks SET lang=?,alt_langs=? WHERE code=?", (lang, canonical(alt_langs), code))
+    audit.append(db, at, "registry", "desk_languages_changed", code,
+                 {"lang": lang, "alt_langs": alt_langs})
+    return {"desk": code, "lang": lang, "alt_langs": alt_langs, "changed": True}
 
 
 def open_epoch(db, at, code, epoch, material):

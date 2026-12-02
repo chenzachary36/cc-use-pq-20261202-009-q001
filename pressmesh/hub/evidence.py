@@ -43,10 +43,14 @@ def first_confirmation(db, desk, epoch, number, content):
 
 def item_status(db, desk, epoch, row):
     original = parse(row["event"])["item"]
+    lang = original.get("lang", "zh")
+    fact = original.get("fact", original["revision"])
     visible = first_confirmation(db, desk, epoch, row["seq"], True)
     masked = first_confirmation(db, desk, epoch, row["seq"], False)
-    return {"sequence": row["seq"], "story": original["story"], "revision": original["revision"],
-            "kind": original["kind"], "hash": row["digest"], "confirmed_payload": visible, "confirmed_mask": masked}
+    return {"sequence": row["seq"], "story": original["story"], "kind": original["kind"],
+            "language": lang, "revision": original["revision"], "fact_revision": fact,
+            "status": original.get("status"), "alternative": original.get("alternative", False),
+            "hash": row["digest"], "confirmed_payload": visible, "confirmed_mask": masked}
 
 
 def progress(db, actor, at, raw, audit):

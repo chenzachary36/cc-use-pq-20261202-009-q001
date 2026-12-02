@@ -19,13 +19,14 @@ def reading_reason(state, at):
 
 def bounds(db, state, at):
     saved = db.execute("SELECT count(*) FROM shelf").fetchone()[0]
+    notices = db.execute("SELECT count(*) FROM shelf WHERE state='notice'").fetchone()[0]
     if not state["readable"]:
-        return {"saved": saved, "readable": 0, "next_expiry": None}
+        return {"saved": saved, "readable": 0, "notices": notices, "next_expiry": None}
     row = db.execute(
-        "SELECT count(*) AS available,min(until) AS earliest FROM shelf WHERE released<=? AND until>?",
+        "SELECT count(*) AS available,min(until) AS earliest FROM shelf WHERE state='content' AND released<=? AND until>?",
         (at, at),
     ).fetchone()
-    return {"saved": saved, "readable": row["available"],
+    return {"saved": saved, "readable": row["available"], "notices": notices,
             "next_expiry": min(state["read_until"], row["earliest"]) if row["earliest"] is not None else None}
 
 

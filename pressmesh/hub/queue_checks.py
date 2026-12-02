@@ -27,6 +27,43 @@ def reviews(db):
             yield issue(row["desk"], "source_revision", row["epoch"], row["seq"])
 
 
+def translations(db):
+    entries = db.execute(
+        """SELECT q.*,d.audience FROM queue q JOIN desks d ON q.desk=d.code
+           JOIN secrets s0 ON s0.desk=q.desk AND s0.epoch=q.epoch
+           ORDER BY q.desk,q.epoch,q.seq"""
+    )
+    for row in entries:
+        payload = parse(row["event"])["item"]
+        kind = payload["kind"]
+        if kind == "translation":
+            target = db.execute(
+                "SELECT * FROM translations WHERE story=? AND lang=? AND revision=?",
+                (payload["story"], payload["lang"], payload["revision"]),
+            ).fetchone()
+            fact = editorial.revision(db, payload["story"], payload["fact"])
+            if (not target or target["state"] != "approved" or fact is None or fact["state"] != "approved"
+                    or row["audience"] not in parse(target["audiences"])
+                    or (target["title"], target["body"], target["embargo"], target["fact_revision"])
+                    != (payload["title"], payload["body"], payload["released"], payload["fact"])):
+                yield issue(row["desk"], "translation_source", row["epoch"], row["seq"])
+            if payload.get("alternative") and not payload.get("alt_of"):
+                yield issue(row["desk"], "alternative_marker", row["epoch"], row["seq"])
+        elif kind == "notice":
+            fact = editorial.revision(db, payload["story"], payload["fact"])
+            if fact is None or fact["state"] != "approved":
+                yield issue(row["desk"], "notice_fact", row["epoch"], row["seq"])
+        elif kind == "hide-lang":
+            # revision 为 0 表示该语种只有过待译提示、从未上架译稿；否则应能对应译稿版本。
+            if payload["revision"] > 0:
+                target = db.execute(
+                    "SELECT 1 FROM translations WHERE story=? AND lang=? AND revision=?",
+                    (payload["story"], payload["lang"], payload["revision"]),
+                ).fetchone()
+                if target is None:
+                    yield issue(row["desk"], "hide_lang_unknown", row["epoch"], row["seq"])
+
+
 def offers(db):
     records = db.execute("SELECT * FROM offers ORDER BY desk,epoch,from_seq")
     for row in records:
